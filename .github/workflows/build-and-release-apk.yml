@@ -1,0 +1,105 @@
+name: Build & Release Debug APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses > /dev/null 2>&1 || true
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Ensure debug keystore exists
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ] && [ -s debug.keystore.base64 ]; then
+              echo "Decoding debug.keystore from debug.keystore.base64"
+              tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore
+            else
+              echo "Generating standard Android debug keystore"
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+            fi
+          fi
+
+      - name: Ensure gradlew is executable
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+          fi
+
+      - name: Build Debug APK
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+
+      - name: Prepare APK release asset
+        id: apk
+        run: |
+          APK_PATH=$(find app/build/outputs/apk/debug -maxdepth 1 -name '*.apk' | head -n 1)
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "No debug APK found under app/build/outputs/apk/debug"
+            exit 1
+          fi
+          mkdir -p release-assets
+          cp "$APK_PATH" release-assets/app-debug.apk
+          ls -lh release-assets/app-debug.apk
+          echo "apk_file=release-assets/app-debug.apk" >> "$GITHUB_OUTPUT"
+
+          APP_ID=""
+          if [ -f app/build/outputs/apk/debug/output-metadata.json ]; then
+            APP_ID=$(grep -o '"applicationId"[[:space:]]*:[[:space:]]*"[^"]*"' app/build/outputs/apk/debug/output-metadata.json | head -n 1 | cut -d'"' -f4)
+          fi
+          echo "app_id=${APP_ID:-unknown}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Debug APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: ${{ steps.apk.outputs.apk_file }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with direct APK download URL
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Latest Debug APK
+          make_latest: 'true'
+          draft: false
+          prerelease: false
+          files: ${{ steps.apk.outputs.apk_file }}
+          body: |
+            Automated debug APK build for `${{ github.repository }}`.
+
+            - **Application ID:** `${{ steps.apk.outputs.app_id }}`
+            - **Commit:** `${{ github.sha }}`
+            - **Permanent Direct Download URL:** https://github.com/${{ github.repository }}/releases/latest/download/app-debug.apk
