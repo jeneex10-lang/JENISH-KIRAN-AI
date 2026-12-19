@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Khata Pro</string>
+    <string name="default_shop_name">Sharma Kirana Store</string>
+    <string name="default_upi_id">sharmakirana@upi</string>
+    <string name="nav_home">Home</string>
+    <string name="nav_billing">Billing</string>
+    <string name="nav_bill_look">Bill Look</string>
+    <string name="nav_reports">Reports</string>
+</resources>

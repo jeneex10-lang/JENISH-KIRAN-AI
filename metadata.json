@@ -1,0 +1,6 @@
+{
+  "name": "Khata Pro",
+  "description": "Fast billing, GST calculation, UPI QR & split payments, Udhar Khata ledger, WhatsApp reminders, customizable invoice templates, and daily sales reports for Indian kirana stores.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
