@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Inventory2
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -82,6 +84,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -90,6 +93,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.ProductEntity
 import com.example.ui.CartTotals
 import com.example.ui.UnknownBarcodeDraft
+import com.example.ui.components.EditProductDialog
 import com.example.ui.theme.DeepTeal
 import com.example.ui.theme.DeepTealContainer
 import com.example.ui.theme.DividerLight
@@ -109,6 +113,7 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import kotlin.math.abs
 import kotlinx.coroutines.delay
 
 @Composable
@@ -118,13 +123,15 @@ fun BarcodeScannerScreen(
     scanFeedback: String?,
     isLookingUp: Boolean,
     unknownBarcodeDraft: UnknownBarcodeDraft?,
-    onBarcodeDetected: (String, Double?) -> Unit,
+    onBarcodeDetected: (String, MrpPriceExtractor.ExtractedMrp?, String?) -> Unit,
     onClearFeedback: () -> Unit,
     onDismissUnknownBarcode: () -> Unit,
     onSaveUnknownProduct: (name: String, price: Double, unit: String, category: String, gstRate: Double, stock: Int, barcode: String) -> Unit,
     onIncrementProduct: (ProductEntity) -> Unit,
     onDecrementProduct: (Long) -> Unit,
     onRemoveProduct: (Long) -> Unit,
+    onUpdateProduct: (ProductEntity) -> Unit,
+    onUpdateProductPrice: (Long, Double) -> Unit,
     onCheckout: () -> Unit,
     onBack: () -> Unit,
     modifier: Modifier = Modifier
@@ -139,13 +146,16 @@ fun BarcodeScannerScreen(
     }
     var torchEnabled by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
+    var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     var lastCode by remember { mutableStateOf("") }
     var lastScanTime by remember { mutableLongStateOf(0L) }
     var flashSuccessBorder by remember { mutableStateOf(false) }
 
-    // Keep the most recent MRP detected on the packet for 6 seconds so scanning MRP + barcode together works seamlessly
-    var detectedMrp by remember { mutableStateOf<Double?>(null) }
+    // Keep the highest-confidence MRP detected on the packet for 6.5s so scanning MRP + barcode together works seamlessly
+    var detectedMrpResult by remember { mutableStateOf<MrpPriceExtractor.ExtractedMrp?>(null) }
+    var detectedMrpRawText by remember { mutableStateOf<String?>(null) }
     var detectedMrpTime by remember { mutableLongStateOf(0L) }
+    val detectedMrp = detectedMrpResult?.amount
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -173,15 +183,24 @@ fun BarcodeScannerScreen(
         if (detectedMrpTime > 0L) {
             delay(6500)
             if (System.currentTimeMillis() - detectedMrpTime >= 6000L) {
-                detectedMrp = null
+                detectedMrpResult = null
+                detectedMrpRawText = null
             }
         }
     }
 
-    fun freshMrp(): Double? {
-        val current = detectedMrp
+    fun freshMrpResult(): MrpPriceExtractor.ExtractedMrp? {
+        val current = detectedMrpResult
         return if (current != null && (System.currentTimeMillis() - detectedMrpTime) <= 6500L) {
             current
+        } else {
+            null
+        }
+    }
+
+    fun freshRawOcr(): String? {
+        return if ((System.currentTimeMillis() - detectedMrpTime) <= 6500L) {
+            detectedMrpRawText
         } else {
             null
         }
@@ -202,16 +221,24 @@ fun BarcodeScannerScreen(
             if (hasCameraPermission) {
                 CameraBarcodePreview(
                     torchEnabled = torchEnabled,
-                    onMrpDetected = { mrp ->
-                        detectedMrp = mrp
-                        detectedMrpTime = System.currentTimeMillis()
+                    onMrpDetected = { extracted, rawText ->
+                        val now = System.currentTimeMillis()
+                        val existing = detectedMrpResult
+                        val existingFresh = existing != null && (now - detectedMrpTime) <= 4500L
+                        val existingQuality = if (existing?.hasExplicitDecimal == true || existing?.verifiedByUnitPrice == true) 2 else if (existing?.fromMrpLabel == true) 1 else 0
+                        val newQuality = if (extracted.hasExplicitDecimal || extracted.verifiedByUnitPrice) 2 else if (extracted.fromMrpLabel) 1 else 0
+                        if (!existingFresh || newQuality >= existingQuality) {
+                            detectedMrpResult = extracted
+                            detectedMrpRawText = rawText
+                            detectedMrpTime = now
+                        }
                     },
                     onBarcodeScanned = { code ->
                         val now = System.currentTimeMillis()
                         if (code != lastCode || (now - lastScanTime) > 1500L) {
                             lastCode = code
                             lastScanTime = now
-                            onBarcodeDetected(code, freshMrp())
+                            onBarcodeDetected(code, freshMrpResult(), freshRawOcr())
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -477,12 +504,15 @@ fun BarcodeScannerScreen(
                     Text(
                         text = "Point camera at product barcode & MRP",
                         style = MaterialTheme.typography.titleMedium,
-                        color = SlateInk
+                        color = SlateInk,
+                        textAlign = TextAlign.Center
                     )
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = "Saved items add instantly. New items auto-fetch name online and read MRP from the packet.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = SlateMuted
+                        color = SlateMuted,
+                        textAlign = TextAlign.Center
                     )
                     Spacer(Modifier.height(14.dp))
                     Text(
@@ -494,7 +524,7 @@ fun BarcodeScannerScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(products.filter { it.barcode.isNotBlank() }.take(5), key = { it.id }) { prod ->
                             AssistChip(
-                                onClick = { onBarcodeDetected(prod.barcode, null) },
+                                onClick = { onBarcodeDetected(prod.barcode, null, null) },
                                 label = { Text("${prod.name} • ${CurrencyUtils.formatInr(prod.price)}") }
                             )
                         }
@@ -505,98 +535,177 @@ fun BarcodeScannerScreen(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(cartTotals.lines, key = { it.product.id }) { line ->
-                        Row(
+                        val spottedMismatch = detectedMrpResult?.let { spotted ->
+                            val isActiveLine = line.product.barcode.isNotBlank() &&
+                                (line.product.barcode == lastCode || cartTotals.lines.size == 1)
+                            if (
+                                isActiveLine &&
+                                spotted.isSafeForAutoSave &&
+                                abs(spotted.amount - line.product.price) >= 0.50
+                            ) {
+                                spotted.amount
+                            } else null
+                        }
+
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(vertical = 4.dp)
                         ) {
-                            Box(modifier = Modifier.size(46.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .align(Alignment.BottomStart)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(DeepTealContainer),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Inventory2,
-                                        contentDescription = null,
-                                        tint = DeepTeal,
-                                        modifier = Modifier.size(20.dp)
-                                    )
+                            // Row 1: Icon + Qty Badge, Full Product Name, Edit + Delete
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.size(44.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .align(Alignment.BottomStart)
+                                            .clip(RoundedCornerShape(11.dp))
+                                            .background(DeepTealContainer),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Inventory2,
+                                            contentDescription = null,
+                                            tint = DeepTeal,
+                                            modifier = Modifier.size(19.dp)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .align(Alignment.TopEnd)
+                                            .offset(x = 2.dp, y = (-2).dp)
+                                            .clip(CircleShape)
+                                            .background(EmeraldPrimary),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "${line.quantity}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 2.dp, y = (-2).dp)
-                                        .clip(CircleShape)
-                                        .background(EmeraldPrimary),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = "${line.quantity}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
 
-                            Spacer(Modifier.width(12.dp))
+                                Spacer(Modifier.width(12.dp))
 
-                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = line.product.name,
                                     style = MaterialTheme.typography.titleMedium,
                                     color = SlateInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
-                                Text(
-                                    text = "${line.product.unit} • @ ${CurrencyUtils.formatInr(line.product.price, true)}",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = SlateMuted
-                                )
-                            }
 
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(onClick = { onDecrementProduct(line.product.id) }) {
+                                IconButton(
+                                    onClick = { editingProduct = line.product },
+                                    modifier = Modifier.testTag("scanner_edit_item_${line.product.id}")
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Remove,
-                                        contentDescription = "Decrease quantity",
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Edit ${line.product.name}",
                                         tint = DeepTeal,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
-                                IconButton(onClick = { onIncrementProduct(line.product) }) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Add,
-                                        contentDescription = "Increase quantity",
-                                        tint = EmeraldPrimary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                                Text(
-                                    text = CurrencyUtils.formatInr(line.product.price * line.quantity, true),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMono),
-                                    color = SlateInk,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                IconButton(onClick = { onRemoveProduct(line.product.id) }) {
+
+                                IconButton(
+                                    onClick = { onRemoveProduct(line.product.id) },
+                                    modifier = Modifier.testTag("scanner_remove_item_${line.product.id}")
+                                ) {
                                     Icon(
                                         imageVector = Icons.Filled.Delete,
                                         contentDescription = "Remove item",
                                         tint = ErrorCrimson,
-                                        modifier = Modifier.size(20.dp)
+                                        modifier = Modifier.size(19.dp)
                                     )
                                 }
+                            }
+
+                            // Row 2: Unit & Price per unit, compact -/+ Stepper, Bold Line Total
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 56.dp, end = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${line.product.unit} • @ ${CurrencyUtils.formatInr(line.product.price, true)}",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = SlateMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { onDecrementProduct(line.product.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Remove,
+                                            contentDescription = "Decrease quantity",
+                                            tint = DeepTeal,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "${line.quantity}",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFamily = JetBrainsMono),
+                                        color = SlateInk,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    IconButton(onClick = { onIncrementProduct(line.product) }) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = "Increase quantity",
+                                            tint = EmeraldPrimary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = CurrencyUtils.formatInr(line.product.price * line.quantity, true),
+                                        style = MaterialTheme.typography.titleMedium.copy(fontFamily = JetBrainsMono),
+                                        color = SlateInk,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            if (spottedMismatch != null) {
+                                AssistChip(
+                                    onClick = { onUpdateProductPrice(line.product.id, spottedMismatch) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Filled.LocalOffer,
+                                            contentDescription = null,
+                                            tint = GoldAccent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = "Update price to ${CurrencyUtils.formatInr(spottedMismatch, true)}?",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = SlateInk
+                                        )
+                                    },
+                                    colors = AssistChipDefaults.assistChipColors(containerColor = GoldSoft),
+                                    border = BorderStroke(1.dp, GoldAccent.copy(alpha = 0.5f)),
+                                    modifier = Modifier
+                                        .padding(start = 56.dp, top = 2.dp)
+                                        .testTag("update_price_chip_${line.product.id}")
+                                )
                             }
                         }
                         HorizontalDivider(color = DividerLight.copy(alpha = 0.6f))
@@ -678,7 +787,7 @@ fun BarcodeScannerScreen(
                 Button(
                     onClick = {
                         if (manualCode.isNotBlank()) {
-                            onBarcodeDetected(manualCode, freshMrp())
+                            onBarcodeDetected(manualCode, freshMrpResult(), freshRawOcr())
                         }
                         showManualDialog = false
                     },
@@ -704,12 +813,23 @@ fun BarcodeScannerScreen(
             onDismiss = onDismissUnknownBarcode
         )
     }
+
+    editingProduct?.let { target ->
+        EditProductDialog(
+            product = target,
+            onSave = { updated ->
+                onUpdateProduct(updated)
+                editingProduct = null
+            },
+            onDismiss = { editingProduct = null }
+        )
+    }
 }
 
 @Composable
 private fun CameraBarcodePreview(
     torchEnabled: Boolean,
-    onMrpDetected: (Double) -> Unit,
+    onMrpDetected: (MrpPriceExtractor.ExtractedMrp, String) -> Unit,
     onBarcodeScanned: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -755,9 +875,10 @@ private fun CameraBarcodePreview(
                 executor
             ) { result ->
                 val textResult = result?.getValue(textRecognizer)
-                val extractedMrp = textResult?.text?.let { MrpPriceExtractor.extractMrpFromText(it) }
-                if (extractedMrp != null) {
-                    onMrpDetected(extractedMrp)
+                val rawText = textResult?.text
+                val extractedMrp = rawText?.let { MrpPriceExtractor.extractMrpResult(it) }
+                if (extractedMrp != null && rawText != null) {
+                    onMrpDetected(extractedMrp, rawText)
                 }
 
                 val barcodes = result?.getValue(barcodeScanner)
@@ -855,7 +976,11 @@ private fun QuickAddBarcodeProductDialog(
                             )
                             Spacer(Modifier.width(6.dp))
                             Text(
-                                text = "MRP ${CurrencyUtils.formatInr(draft.suggestedPrice, true)} detected from packet",
+                                text = if (draft.mrpNeedsCheck) {
+                                    "Detected ${CurrencyUtils.formatInr(draft.suggestedPrice, true)} — please double-check MRP"
+                                } else {
+                                    "MRP ${CurrencyUtils.formatInr(draft.suggestedPrice, true)} detected from packet"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SlateInk
                             )

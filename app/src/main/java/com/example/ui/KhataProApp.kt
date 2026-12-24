@@ -228,6 +228,8 @@ fun KhataProApp(
                                 onIncrementProduct = viewModel::addToCart,
                                 onDecrementProduct = viewModel::decrementFromCart,
                                 onRemoveProduct = viewModel::removeFromCart,
+                                onUpdateProduct = viewModel::updateProduct,
+                                onUpdateProductPrice = viewModel::updateProductPrice,
                                 onCheckout = { navController.navigate(KhataRoutes.COLLECT_PAYMENT) },
                                 onBack = { navController.popBackStack() }
                             )
@@ -308,6 +310,7 @@ fun KhataProApp(
         StockInventorySheet(
             products = products,
             onRestock = viewModel::restockProduct,
+            onUpdateProduct = viewModel::updateProduct,
             onAddNewItem = {
                 showStockSheet = false
                 navigateTop(KhataRoutes.BILLING)

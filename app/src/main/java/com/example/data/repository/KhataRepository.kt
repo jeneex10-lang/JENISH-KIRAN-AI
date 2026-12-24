@@ -102,6 +102,18 @@ class KhataRepository(
         entity.copy(id = id)
     }
 
+    suspend fun updateProduct(product: ProductEntity) = withContext(Dispatchers.IO) {
+        productDao.updateProduct(
+            product.copy(
+                name = product.name.trim(),
+                unit = product.unit.trim().ifEmpty { "1 pc" },
+                category = product.category.trim().ifEmpty { "General" },
+                barcode = product.barcode.trim(),
+                stockQty = product.stockQty.coerceAtLeast(0)
+            )
+        )
+    }
+
     suspend fun restockProduct(productId: Long, addedQty: Int) = withContext(Dispatchers.IO) {
         productDao.addStock(productId, addedQty)
     }

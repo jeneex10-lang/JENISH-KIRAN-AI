@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
@@ -31,6 +32,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -220,10 +222,12 @@ fun BillSavedSuccessDialog(
 fun StockInventorySheet(
     products: List<ProductEntity>,
     onRestock: (Long, Int) -> Unit,
+    onUpdateProduct: (ProductEntity) -> Unit,
     onAddNewItem: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var editingProduct by remember { mutableStateOf<ProductEntity?>(null) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -301,12 +305,25 @@ fun StockInventorySheet(
                                     color = if (isLow) ErrorCrimson else EmeraldPrimary
                                 )
                             }
-                            Button(
-                                onClick = { onRestock(product.id, 10) },
-                                colors = ButtonDefaults.buttonColors(containerColor = DeepTeal),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("+10 Stock")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { editingProduct = product },
+                                    modifier = Modifier.testTag("edit_stock_product_${product.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Edit,
+                                        contentDescription = "Edit ${product.name}",
+                                        tint = DeepTeal,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Button(
+                                    onClick = { onRestock(product.id, 10) },
+                                    colors = ButtonDefaults.buttonColors(containerColor = DeepTeal),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("+10 Stock")
+                                }
                             }
                         }
                     }
@@ -314,6 +331,123 @@ fun StockInventorySheet(
             }
         }
     }
+
+    editingProduct?.let { target ->
+        EditProductDialog(
+            product = target,
+            onSave = { updated ->
+                onUpdateProduct(updated)
+                editingProduct = null
+            },
+            onDismiss = { editingProduct = null }
+        )
+    }
+}
+
+@Composable
+fun EditProductDialog(
+    product: ProductEntity,
+    onSave: (ProductEntity) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var name by remember(product.id) { mutableStateOf(product.name) }
+    var price by remember(product.id) {
+        mutableStateOf(
+            if (product.price % 1.0 == 0.0) product.price.toInt().toString()
+            else String.format("%.2f", product.price)
+        )
+    }
+    var unit by remember(product.id) { mutableStateOf(product.unit) }
+    var barcode by remember(product.id) { mutableStateOf(product.barcode) }
+    var gstRate by remember(product.id) { mutableStateOf(product.gstRate) }
+    val gstOptions = remember { listOf(0.0, 5.0, 12.0, 18.0) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = { Text("Edit Product") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Product Name") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_product_name_input")
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = price,
+                        onValueChange = { price = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                        label = { Text("Price / MRP (₹)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("edit_product_price_input")
+                    )
+                    OutlinedTextField(
+                        value = unit,
+                        onValueChange = { unit = it },
+                        label = { Text("Unit") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                OutlinedTextField(
+                    value = barcode,
+                    onValueChange = { barcode = it.trim() },
+                    label = { Text("Barcode (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "GST Rate",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = SlateMuted
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        gstOptions.forEach { rate ->
+                            FilterChip(
+                                selected = gstRate == rate,
+                                onClick = { gstRate = rate },
+                                label = { Text("${rate.toInt()}%") }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            val parsedPrice = price.toDoubleOrNull() ?: 0.0
+            Button(
+                onClick = {
+                    if (name.isNotBlank() && parsedPrice > 0.0) {
+                        onSave(
+                            product.copy(
+                                name = name.trim(),
+                                price = CurrencyUtils.round2(parsedPrice),
+                                unit = unit.trim().ifEmpty { "1 pc" },
+                                barcode = barcode.trim(),
+                                gstRate = gstRate
+                            )
+                        )
+                    }
+                },
+                enabled = name.isNotBlank() && parsedPrice > 0.0,
+                colors = ButtonDefaults.buttonColors(containerColor = EmeraldPrimary),
+                modifier = Modifier.testTag("edit_product_save_button")
+            ) {
+                Text("Save Changes")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

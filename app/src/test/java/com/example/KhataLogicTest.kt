@@ -126,6 +126,69 @@ class KhataLogicTest {
         assertEquals(148.0, MrpPriceExtractor.extractMrpFromText("MRP\n₹148.00")!!, 0.01)
         assertEquals(42.0, MrpPriceExtractor.extractMrpFromText("Net Wt 1kg\n₹42/-")!!, 0.01)
         assertEquals(null, MrpPriceExtractor.extractMrpFromText("Rs. 0.40 per g\nNet Wt 50g"))
+
+        // Exact Balaji Wafers Malasa Masti 30g packet OCR from user video (colon before ₹)
+        val balajiText = """
+            SERVING SIZE : 22g
+            UNIT SALE PRICE ₹ 0.33 per g
+            MRP : ₹ 10.00
+            (INCL. OF ALL TAXES)
+        """.trimIndent()
+        val balajiRes = MrpPriceExtractor.extractMrpResult(balajiText, "30g")
+        assertNotNull(balajiRes)
+        assertEquals(10.0, balajiRes!!.amount, 0.01)
+        assertTrue(balajiRes.isSafeForAutoSave)
+
+        // Dropped decimal point ("1000" instead of "10.00") with unit price + pack weight -> auto-corrected to ₹10
+        val droppedDotText = """
+            UNIT SALE PRICE ₹ 0.33 per g
+            MRP : ₹ 1000
+            (INCL. OF ALL TAXES)
+        """.trimIndent()
+        val corrected = MrpPriceExtractor.extractMrpResult(droppedDotText, "30g")
+        assertNotNull(corrected)
+        assertEquals(10.0, corrected!!.amount, 0.01)
+        assertTrue(corrected.verifiedByUnitPrice)
+        assertTrue(corrected.isSafeForAutoSave)
+
+        // Dropped decimal point without pack weight -> rejected instead of corrupt ₹1,000
+        assertEquals(null, MrpPriceExtractor.extractMrpFromText(droppedDotText))
+
+        // Common glossy packet OCR typos
+        assertEquals(10.0, MrpPriceExtractor.extractMrpFromText("MRP : ₹ 10 00")!!, 0.01)
+        assertEquals(10.0, MrpPriceExtractor.extractMrpFromText("MRP : 10.0O")!!, 0.01)
+        assertEquals(10.0, MrpPriceExtractor.extractMrpFromText("MRP : ₹ 10,00")!!, 0.01)
+
+        // Genuine ₹1,000.00 item with explicit decimal stays ₹1,000.00
+        val realThousand = MrpPriceExtractor.extractMrpResult("MRP: ₹1,000.00")
+        assertNotNull(realThousand)
+        assertEquals(1000.0, realThousand!!.amount, 0.01)
+        assertTrue(realThousand.hasExplicitDecimal)
+        assertTrue(realThousand.isSafeForAutoSave)
+        assertEquals(1250.5, MrpPriceExtractor.extractMrpFromText("MRP: ₹1,250,50")!!, 0.01)
+
+        // Un-dotted "1000" with no unit price must NOT auto-save silently
+        val suspicious = MrpPriceExtractor.extractMrpResult("MRP : ₹ 1000")
+        assertNotNull(suspicious)
+        assertEquals(1000.0, suspicious!!.amount, 0.01)
+        assertEquals(false, suspicious.isSafeForAutoSave)
+    }
+
+    @Test
+    fun `updateProduct fixes saved barcode item price in database`() = runBlocking {
+        val saved = repo.addProduct(
+            name = "Balaji Wafers Malasa Masti",
+            price = 1000.0,
+            unit = "30g",
+            category = "Snacks",
+            gstRate = 5.0,
+            stockQty = 20,
+            barcode = "8906010501234"
+        )
+        repo.updateProduct(saved.copy(price = 10.0))
+        val reloaded = repo.findProductByBarcode("8906010501234")
+        assertNotNull(reloaded)
+        assertEquals(10.0, reloaded!!.price, 0.01)
     }
 
     @Test

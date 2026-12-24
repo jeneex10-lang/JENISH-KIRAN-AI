@@ -17,6 +17,7 @@ import com.example.data.remote.BarcodeProductLookupService
 import com.example.data.repository.CartLine
 import com.example.data.repository.KhataRepository
 import com.example.util.CurrencyUtils
+import com.example.util.MrpPriceExtractor
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -54,7 +55,8 @@ data class UnknownBarcodeDraft(
     val suggestedPrice: Double? = null,
     val suggestedUnit: String = "1 pc",
     val suggestedCategory: String = "General",
-    val nameSource: String? = null
+    val nameSource: String? = null,
+    val mrpNeedsCheck: Boolean = false
 )
 
 class KhataViewModel(application: Application) : AndroidViewModel(application) {
@@ -149,7 +151,11 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onBarcodeScanned(rawBarcode: String, detectedMrp: Double? = null) {
+    fun onBarcodeScanned(
+        rawBarcode: String,
+        detectedMrp: MrpPriceExtractor.ExtractedMrp? = null,
+        rawOcrText: String? = null
+    ) {
         val code = rawBarcode.trim()
         if (code.isEmpty() || _unknownBarcodeDraft.value != null || _isLookingUpBarcode.value) return
         viewModelScope.launch {
@@ -165,10 +171,18 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
             val lookedUp = lookupService.lookup(code)
             _isLookingUpBarcode.value = false
 
-            if (lookedUp != null && detectedMrp != null && detectedMrp > 0.0) {
+            // Re-run MRP extraction with the fetched pack weight (e.g. "30 g") so unit-sale-price
+            // cross-checking can catch and fix dropped decimals (e.g. "1000" -> "10.00").
+            val refinedMrp = if (!rawOcrText.isNullOrBlank()) {
+                MrpPriceExtractor.extractMrpResult(rawOcrText, lookedUp?.unit) ?: detectedMrp
+            } else {
+                detectedMrp
+            }
+
+            if (lookedUp != null && refinedMrp != null && refinedMrp.amount > 0.0 && refinedMrp.isSafeForAutoSave) {
                 val created = repository.addProduct(
                     name = lookedUp.name,
-                    price = detectedMrp,
+                    price = refinedMrp.amount,
                     unit = lookedUp.unit,
                     category = lookedUp.category,
                     gstRate = 5.0,
@@ -178,13 +192,15 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
                 addToCart(created)
                 _scanFeedback.value = "Auto-added ${created.name} (${CurrencyUtils.formatInr(created.price)})"
             } else {
+                val needsCheck = refinedMrp != null && !refinedMrp.isSafeForAutoSave && refinedMrp.amount >= 500.0
                 _unknownBarcodeDraft.value = UnknownBarcodeDraft(
                     barcode = code,
                     suggestedName = lookedUp?.name.orEmpty(),
-                    suggestedPrice = detectedMrp,
+                    suggestedPrice = refinedMrp?.amount,
                     suggestedUnit = lookedUp?.unit ?: "1 pc",
                     suggestedCategory = lookedUp?.category ?: "General",
-                    nameSource = lookedUp?.source
+                    nameSource = lookedUp?.source,
+                    mrpNeedsCheck = needsCheck
                 )
             }
         }
@@ -241,6 +257,23 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         viewModelScope.launch {
             repository.addProduct(name, price, unit, category, gstRate, stockQty, barcode)
+        }
+    }
+
+    fun updateProduct(product: ProductEntity) {
+        if (product.name.isBlank() || product.price <= 0.0) return
+        viewModelScope.launch {
+            repository.updateProduct(product)
+            _scanFeedback.value = "Updated ${product.name.trim()} (${CurrencyUtils.formatInr(product.price, true)})"
+        }
+    }
+
+    fun updateProductPrice(productId: Long, newPrice: Double) {
+        if (newPrice <= 0.0) return
+        val existing = products.value.firstOrNull { it.id == productId } ?: return
+        viewModelScope.launch {
+            repository.updateProduct(existing.copy(price = CurrencyUtils.round2(newPrice)))
+            _scanFeedback.value = "Updated ${existing.name} to ${CurrencyUtils.formatInr(newPrice, true)}"
         }
     }
 
