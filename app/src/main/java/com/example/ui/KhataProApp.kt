@@ -89,7 +89,8 @@ fun KhataProApp(
     val todayStats by viewModel.todayStats.collectAsStateWithLifecycle()
     val lastCompletedBill by viewModel.lastCompletedBill.collectAsStateWithLifecycle()
     val scanFeedback by viewModel.scanFeedback.collectAsStateWithLifecycle()
-    val unknownScannedBarcode by viewModel.unknownScannedBarcode.collectAsStateWithLifecycle()
+    val unknownBarcodeDraft by viewModel.unknownBarcodeDraft.collectAsStateWithLifecycle()
+    val isLookingUpBarcode by viewModel.isLookingUpBarcode.collectAsStateWithLifecycle()
 
     var showStockSheet by remember { mutableStateOf(false) }
     var showUdharSheet by remember { mutableStateOf(false) }
@@ -218,7 +219,8 @@ fun KhataProApp(
                                 cartTotals = cartTotals,
                                 products = products,
                                 scanFeedback = scanFeedback,
-                                unknownBarcode = unknownScannedBarcode,
+                                isLookingUp = isLookingUpBarcode,
+                                unknownBarcodeDraft = unknownBarcodeDraft,
                                 onBarcodeDetected = viewModel::onBarcodeScanned,
                                 onClearFeedback = viewModel::clearScanFeedback,
                                 onDismissUnknownBarcode = viewModel::dismissUnknownBarcode,

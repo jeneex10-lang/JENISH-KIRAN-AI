@@ -13,6 +13,7 @@ import com.example.data.local.ProductEntity
 import com.example.data.local.ShopSettings
 import com.example.data.local.ShopSettingsStore
 import com.example.data.local.UdharLedgerEntryEntity
+import com.example.data.remote.BarcodeProductLookupService
 import com.example.data.repository.CartLine
 import com.example.data.repository.KhataRepository
 import com.example.util.CurrencyUtils
@@ -47,11 +48,21 @@ data class SummaryStats(
     val billCount: Int = 0
 )
 
+data class UnknownBarcodeDraft(
+    val barcode: String,
+    val suggestedName: String = "",
+    val suggestedPrice: Double? = null,
+    val suggestedUnit: String = "1 pc",
+    val suggestedCategory: String = "General",
+    val nameSource: String? = null
+)
+
 class KhataViewModel(application: Application) : AndroidViewModel(application) {
 
     private val database = KhataDatabase.getInstance(application)
     private val settingsStore = ShopSettingsStore(application)
     private val repository = KhataRepository(database, settingsStore)
+    private val lookupService = BarcodeProductLookupService()
 
     val products: StateFlow<List<ProductEntity>> = repository.products
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -116,8 +127,11 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
     private val _scanFeedback = MutableStateFlow<String?>(null)
     val scanFeedback: StateFlow<String?> = _scanFeedback.asStateFlow()
 
-    private val _unknownScannedBarcode = MutableStateFlow<String?>(null)
-    val unknownScannedBarcode: StateFlow<String?> = _unknownScannedBarcode.asStateFlow()
+    private val _unknownBarcodeDraft = MutableStateFlow<UnknownBarcodeDraft?>(null)
+    val unknownBarcodeDraft: StateFlow<UnknownBarcodeDraft?> = _unknownBarcodeDraft.asStateFlow()
+
+    private val _isLookingUpBarcode = MutableStateFlow(false)
+    val isLookingUpBarcode: StateFlow<Boolean> = _isLookingUpBarcode.asStateFlow()
 
     init {
         viewModelScope.launch {
@@ -135,17 +149,43 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onBarcodeScanned(rawBarcode: String) {
+    fun onBarcodeScanned(rawBarcode: String, detectedMrp: Double? = null) {
         val code = rawBarcode.trim()
-        if (code.isEmpty() || _unknownScannedBarcode.value != null) return
+        if (code.isEmpty() || _unknownBarcodeDraft.value != null || _isLookingUpBarcode.value) return
         viewModelScope.launch {
             val match = repository.findProductByBarcode(code)
                 ?: products.value.firstOrNull { it.barcode == code }
             if (match != null) {
                 addToCart(match)
                 _scanFeedback.value = "Added ${match.name} (${CurrencyUtils.formatInr(match.price)})"
+                return@launch
+            }
+
+            _isLookingUpBarcode.value = true
+            val lookedUp = lookupService.lookup(code)
+            _isLookingUpBarcode.value = false
+
+            if (lookedUp != null && detectedMrp != null && detectedMrp > 0.0) {
+                val created = repository.addProduct(
+                    name = lookedUp.name,
+                    price = detectedMrp,
+                    unit = lookedUp.unit,
+                    category = lookedUp.category,
+                    gstRate = 5.0,
+                    stockQty = 20,
+                    barcode = code
+                )
+                addToCart(created)
+                _scanFeedback.value = "Auto-added ${created.name} (${CurrencyUtils.formatInr(created.price)})"
             } else {
-                _unknownScannedBarcode.value = code
+                _unknownBarcodeDraft.value = UnknownBarcodeDraft(
+                    barcode = code,
+                    suggestedName = lookedUp?.name.orEmpty(),
+                    suggestedPrice = detectedMrp,
+                    suggestedUnit = lookedUp?.unit ?: "1 pc",
+                    suggestedCategory = lookedUp?.category ?: "General",
+                    nameSource = lookedUp?.source
+                )
             }
         }
     }
@@ -155,7 +195,7 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun dismissUnknownBarcode() {
-        _unknownScannedBarcode.value = null
+        _unknownBarcodeDraft.value = null
     }
 
     fun addProductFromScan(
@@ -170,7 +210,7 @@ class KhataViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val created = repository.addProduct(name, price, unit, category, gstRate, stockQty, barcode)
             addToCart(created)
-            _unknownScannedBarcode.value = null
+            _unknownBarcodeDraft.value = null
             _scanFeedback.value = "Saved & added ${created.name} (${CurrencyUtils.formatInr(created.price)})"
         }
     }

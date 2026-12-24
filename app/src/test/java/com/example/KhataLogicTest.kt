@@ -6,9 +6,11 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.KhataDatabase
 import com.example.data.local.ShopSettings
 import com.example.data.local.ShopSettingsStore
+import com.example.data.remote.BarcodeProductLookupService
 import com.example.data.repository.CartLine
 import com.example.data.repository.KhataRepository
 import com.example.util.CurrencyUtils
+import com.example.util.MrpPriceExtractor
 import com.example.util.QrCodeGenerator
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -115,5 +117,37 @@ class KhataLogicTest {
         val foundNew = repo.findProductByBarcode("8901234567890")
         assertNotNull(foundNew)
         assertEquals(created.id, foundNew!!.id)
+    }
+
+    @Test
+    fun `mrp extractor parses indian packet prices and ignores per unit rates`() {
+        assertEquals(55.0, MrpPriceExtractor.extractMrpFromText("MRP Rs. 55.00\nRs. 1.10 per g")!!, 0.01)
+        assertEquals(20.0, MrpPriceExtractor.extractMrpFromText("M.R.P.: ₹20/- (Incl. of all taxes)")!!, 0.01)
+        assertEquals(148.0, MrpPriceExtractor.extractMrpFromText("MRP\n₹148.00")!!, 0.01)
+        assertEquals(42.0, MrpPriceExtractor.extractMrpFromText("Net Wt 1kg\n₹42/-")!!, 0.01)
+        assertEquals(null, MrpPriceExtractor.extractMrpFromText("Rs. 0.40 per g\nNet Wt 50g"))
+    }
+
+    @Test
+    fun `open food facts parser extracts brand name quantity and category`() {
+        val sampleJson = """
+            {
+              "status": 1,
+              "product": {
+                "brands": "Britannia",
+                "product_name": "Milk Bikis",
+                "quantity": "100 g",
+                "categories": "Snacks, Biscuits"
+              }
+            }
+        """.trimIndent()
+        val parsed = BarcodeProductLookupService.parseOpenFactsJson("8901063012345", sampleJson)
+        assertNotNull(parsed)
+        assertEquals("Britannia Milk Bikis", parsed!!.name)
+        assertEquals("100 g", parsed.unit)
+        assertEquals("Snacks", parsed.category)
+
+        val missing = BarcodeProductLookupService.parseOpenFactsJson("0000000000000", """{"status":0}""")
+        assertEquals(null, missing)
     }
 }

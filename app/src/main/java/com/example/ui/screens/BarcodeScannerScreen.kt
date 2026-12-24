@@ -9,7 +9,6 @@ import androidx.camera.mlkit.vision.MlKitAnalyzer
 import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -37,18 +36,21 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +89,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.local.ProductEntity
 import com.example.ui.CartTotals
+import com.example.ui.UnknownBarcodeDraft
 import com.example.ui.theme.DeepTeal
 import com.example.ui.theme.DeepTealContainer
 import com.example.ui.theme.DividerLight
@@ -94,13 +97,18 @@ import com.example.ui.theme.EmeraldBright
 import com.example.ui.theme.EmeraldPrimary
 import com.example.ui.theme.EmeraldSoft
 import com.example.ui.theme.ErrorCrimson
+import com.example.ui.theme.GoldAccent
+import com.example.ui.theme.GoldSoft
 import com.example.ui.theme.JetBrainsMono
 import com.example.ui.theme.SlateInk
 import com.example.ui.theme.SlateMuted
 import com.example.util.CurrencyUtils
+import com.example.util.MrpPriceExtractor
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import kotlinx.coroutines.delay
 
 @Composable
@@ -108,8 +116,9 @@ fun BarcodeScannerScreen(
     cartTotals: CartTotals,
     products: List<ProductEntity>,
     scanFeedback: String?,
-    unknownBarcode: String?,
-    onBarcodeDetected: (String) -> Unit,
+    isLookingUp: Boolean,
+    unknownBarcodeDraft: UnknownBarcodeDraft?,
+    onBarcodeDetected: (String, Double?) -> Unit,
     onClearFeedback: () -> Unit,
     onDismissUnknownBarcode: () -> Unit,
     onSaveUnknownProduct: (name: String, price: Double, unit: String, category: String, gstRate: Double, stock: Int, barcode: String) -> Unit,
@@ -134,6 +143,10 @@ fun BarcodeScannerScreen(
     var lastScanTime by remember { mutableLongStateOf(0L) }
     var flashSuccessBorder by remember { mutableStateOf(false) }
 
+    // Keep the most recent MRP detected on the packet for 6 seconds so scanning MRP + barcode together works seamlessly
+    var detectedMrp by remember { mutableStateOf<Double?>(null) }
+    var detectedMrpTime by remember { mutableLongStateOf(0L) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -150,9 +163,27 @@ fun BarcodeScannerScreen(
         if (scanFeedback != null) {
             flashSuccessBorder = true
             view.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
-            delay(1800)
+            delay(2000)
             flashSuccessBorder = false
             onClearFeedback()
+        }
+    }
+
+    LaunchedEffect(detectedMrpTime) {
+        if (detectedMrpTime > 0L) {
+            delay(6500)
+            if (System.currentTimeMillis() - detectedMrpTime >= 6000L) {
+                detectedMrp = null
+            }
+        }
+    }
+
+    fun freshMrp(): Double? {
+        val current = detectedMrp
+        return if (current != null && (System.currentTimeMillis() - detectedMrpTime) <= 6500L) {
+            current
+        } else {
+            null
         }
     }
 
@@ -161,7 +192,7 @@ fun BarcodeScannerScreen(
             .fillMaxSize()
             .background(Color.White)
     ) {
-        // TOP HALF: CameraX Barcode Viewfinder with dashed frame
+        // TOP HALF: CameraX Barcode + MRP OCR Viewfinder with dashed frame
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -171,12 +202,16 @@ fun BarcodeScannerScreen(
             if (hasCameraPermission) {
                 CameraBarcodePreview(
                     torchEnabled = torchEnabled,
+                    onMrpDetected = { mrp ->
+                        detectedMrp = mrp
+                        detectedMrpTime = System.currentTimeMillis()
+                    },
                     onBarcodeScanned = { code ->
                         val now = System.currentTimeMillis()
-                        if (code != lastCode || (now - lastScanTime) > 1400L) {
+                        if (code != lastCode || (now - lastScanTime) > 1500L) {
                             lastCode = code
                             lastScanTime = now
-                            onBarcodeDetected(code)
+                            onBarcodeDetected(code, freshMrp())
                         }
                     },
                     modifier = Modifier.fillMaxSize()
@@ -219,10 +254,10 @@ fun BarcodeScannerScreen(
                 }
             }
 
-            // Dashed Frame Reticle Overlay (matching screenshot)
+            // Dashed Frame Reticle Overlay
             if (hasCameraPermission) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
-                    val frameW = size.width * 0.62f
+                    val frameW = size.width * 0.66f
                     val frameH = size.height * 0.54f
                     val left = (size.width - frameW) / 2f
                     val top = (size.height - frameH) / 2f - 10.dp.toPx()
@@ -240,19 +275,54 @@ fun BarcodeScannerScreen(
                     )
                 }
 
-                Surface(
-                    color = Color.Black.copy(alpha = 0.62f),
-                    shape = RoundedCornerShape(20.dp),
+                Column(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 14.dp)
+                        .padding(bottom = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = "Align barcode within frame",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = Color.White,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                    )
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = detectedMrp != null,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        Surface(
+                            color = GoldAccent,
+                            shape = RoundedCornerShape(16.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.LocalOffer,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text(
+                                    text = "MRP spotted: ${CurrencyUtils.formatInr(detectedMrp ?: 0.0)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = Color.Black.copy(alpha = 0.62f),
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text(
+                            text = "Keep barcode & MRP in frame for auto-add",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
                 }
             }
 
@@ -313,9 +383,42 @@ fun BarcodeScannerScreen(
                 }
             }
 
+            // Looking Up Product Pill
+            androidx.compose.animation.AnimatedVisibility(
+                visible = isLookingUp,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 60.dp)
+            ) {
+                Surface(
+                    color = DeepTeal,
+                    shape = RoundedCornerShape(24.dp),
+                    shadowElevation = 6.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            color = EmeraldBright,
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = "Finding product name...",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
+                    }
+                }
+            }
+
             // Live Scan Feedback Toast Pill
             androidx.compose.animation.AnimatedVisibility(
-                visible = scanFeedback != null,
+                visible = scanFeedback != null && !isLookingUp,
                 enter = fadeIn(),
                 exit = fadeOut(),
                 modifier = Modifier
@@ -372,12 +475,12 @@ fun BarcodeScannerScreen(
                     )
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        text = "Point camera at any product barcode",
+                        text = "Point camera at product barcode & MRP",
                         style = MaterialTheme.typography.titleMedium,
                         color = SlateInk
                     )
                     Text(
-                        text = "Scanned items appear here automatically with live GST total.",
+                        text = "Saved items add instantly. New items auto-fetch name online and read MRP from the packet.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = SlateMuted
                     )
@@ -391,7 +494,7 @@ fun BarcodeScannerScreen(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         items(products.filter { it.barcode.isNotBlank() }.take(5), key = { it.id }) { prod ->
                             AssistChip(
-                                onClick = { onBarcodeDetected(prod.barcode) },
+                                onClick = { onBarcodeDetected(prod.barcode, null) },
                                 label = { Text("${prod.name} • ${CurrencyUtils.formatInr(prod.price)}") }
                             )
                         }
@@ -412,7 +515,6 @@ fun BarcodeScannerScreen(
                                 .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // Icon + Quantity Badge (matching screenshot)
                             Box(modifier = Modifier.size(46.dp)) {
                                 Box(
                                     modifier = Modifier
@@ -566,7 +668,7 @@ fun BarcodeScannerScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Tip: Scanning an unknown barcode lets you add it to your catalog immediately.",
+                        text = "Tip: Unknown barcodes are looked up automatically in Open Food Facts.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = SlateMuted
                     )
@@ -576,7 +678,7 @@ fun BarcodeScannerScreen(
                 Button(
                     onClick = {
                         if (manualCode.isNotBlank()) {
-                            onBarcodeDetected(manualCode)
+                            onBarcodeDetected(manualCode, freshMrp())
                         }
                         showManualDialog = false
                     },
@@ -592,11 +694,12 @@ fun BarcodeScannerScreen(
         )
     }
 
-    if (unknownBarcode != null) {
+    if (unknownBarcodeDraft != null) {
         QuickAddBarcodeProductDialog(
-            barcode = unknownBarcode,
+            draft = unknownBarcodeDraft,
+            liveDetectedMrp = detectedMrp,
             onConfirm = { name, price, unit, category, gst, stock ->
-                onSaveUnknownProduct(name, price, unit, category, gst, stock, unknownBarcode)
+                onSaveUnknownProduct(name, price, unit, category, gst, stock, unknownBarcodeDraft.barcode)
             },
             onDismiss = onDismissUnknownBarcode
         )
@@ -606,6 +709,7 @@ fun BarcodeScannerScreen(
 @Composable
 private fun CameraBarcodePreview(
     torchEnabled: Boolean,
+    onMrpDetected: (Double) -> Unit,
     onBarcodeScanned: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -627,6 +731,10 @@ private fun CameraBarcodePreview(
         BarcodeScanning.getClient(options)
     }
 
+    val textRecognizer = remember {
+        TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+    }
+
     val cameraController = remember(context) {
         LifecycleCameraController(context).apply {
             setEnabledUseCases(CameraController.IMAGE_ANALYSIS)
@@ -637,15 +745,21 @@ private fun CameraBarcodePreview(
         cameraController.enableTorch(torchEnabled)
     }
 
-    DisposableEffect(lifecycleOwner, cameraController, barcodeScanner) {
+    DisposableEffect(lifecycleOwner, cameraController, barcodeScanner, textRecognizer) {
         val executor = ContextCompat.getMainExecutor(context)
         cameraController.setImageAnalysisAnalyzer(
             executor,
             MlKitAnalyzer(
-                listOf(barcodeScanner),
+                listOf(barcodeScanner, textRecognizer),
                 CameraController.COORDINATE_SYSTEM_VIEW_REFERENCED,
                 executor
             ) { result ->
+                val textResult = result?.getValue(textRecognizer)
+                val extractedMrp = textResult?.text?.let { MrpPriceExtractor.extractMrpFromText(it) }
+                if (extractedMrp != null) {
+                    onMrpDetected(extractedMrp)
+                }
+
                 val barcodes = result?.getValue(barcodeScanner)
                 val firstValue = barcodes?.firstOrNull { !it.rawValue.isNullOrBlank() }?.rawValue
                 if (!firstValue.isNullOrBlank()) {
@@ -658,6 +772,7 @@ private fun CameraBarcodePreview(
             cameraController.clearImageAnalysisAnalyzer()
             cameraController.unbind()
             barcodeScanner.close()
+            textRecognizer.close()
         }
     }
 
@@ -675,32 +790,89 @@ private fun CameraBarcodePreview(
 
 @Composable
 private fun QuickAddBarcodeProductDialog(
-    barcode: String,
+    draft: UnknownBarcodeDraft,
+    liveDetectedMrp: Double?,
     onConfirm: (name: String, price: Double, unit: String, category: String, gstRate: Double, stock: Int) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var price by remember { mutableStateOf("") }
-    var unit by remember { mutableStateOf("1 pc") }
+    var name by remember(draft.barcode, draft.suggestedName) { mutableStateOf(draft.suggestedName) }
+    var price by remember(draft.barcode, draft.suggestedPrice) {
+        mutableStateOf(
+            draft.suggestedPrice?.let {
+                if (it % 1.0 == 0.0) it.toInt().toString() else String.format("%.2f", it)
+            }.orEmpty()
+        )
+    }
+    var unit by remember(draft.barcode, draft.suggestedUnit) { mutableStateOf(draft.suggestedUnit) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New Barcode Scanned") },
+        title = { Text(if (draft.nameSource != null) "Confirm Scanned Item" else "New Barcode Scanned") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(color = EmeraldSoft, shape = RoundedCornerShape(8.dp)) {
                     Text(
-                        text = "Barcode: $barcode",
+                        text = "Barcode: ${draft.barcode}",
                         style = MaterialTheme.typography.labelLarge.copy(fontFamily = JetBrainsMono),
                         color = DeepTeal,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
+
+                if (draft.nameSource != null) {
+                    Surface(color = DeepTealContainer, shape = RoundedCornerShape(8.dp)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = null,
+                                tint = DeepTeal,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Name auto-filled from ${draft.nameSource}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = DeepTeal
+                            )
+                        }
+                    }
+                }
+
+                if (draft.suggestedPrice != null) {
+                    Surface(color = GoldSoft, shape = RoundedCornerShape(8.dp)) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.LocalOffer,
+                                contentDescription = null,
+                                tint = GoldAccent,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "MRP ${CurrencyUtils.formatInr(draft.suggestedPrice, true)} detected from packet",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SlateInk
+                            )
+                        }
+                    }
+                }
+
                 Text(
-                    text = "Save this item once and future scans will add it to the bill automatically.",
+                    text = if (draft.suggestedName.isNotBlank() && draft.suggestedPrice == null) {
+                        "Just enter the MRP once — future scans will add it automatically."
+                    } else {
+                        "Save this item once and future scans will add it to the bill automatically."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = SlateMuted
                 )
+
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -725,6 +897,19 @@ private fun QuickAddBarcodeProductDialog(
                         modifier = Modifier.weight(1f)
                     )
                 }
+
+                if (price.isBlank() && liveDetectedMrp != null && liveDetectedMrp > 0.0) {
+                    AssistChip(
+                        onClick = {
+                            price = if (liveDetectedMrp % 1.0 == 0.0) {
+                                liveDetectedMrp.toInt().toString()
+                            } else {
+                                String.format("%.2f", liveDetectedMrp)
+                            }
+                        },
+                        label = { Text("Use spotted MRP ${CurrencyUtils.formatInr(liveDetectedMrp, true)}") }
+                    )
+                }
             }
         },
         confirmButton = {
@@ -732,7 +917,7 @@ private fun QuickAddBarcodeProductDialog(
                 onClick = {
                     val p = price.toDoubleOrNull() ?: 0.0
                     if (name.isNotBlank() && p > 0) {
-                        onConfirm(name, p, unit, "General", 5.0, 20)
+                        onConfirm(name, p, unit, draft.suggestedCategory, 5.0, 20)
                     }
                 },
                 enabled = name.isNotBlank() && (price.toDoubleOrNull() ?: 0.0) > 0,
